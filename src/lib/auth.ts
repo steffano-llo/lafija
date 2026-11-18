@@ -34,6 +34,30 @@ export function withDemoSignUp<T>(email: string, fn: () => Promise<T>): Promise<
   return demoSignUp.run({ email: email.trim().toLowerCase() }, fn);
 }
 
+/**
+ * Request headers that carry the client IP, in the order Better Auth reads them
+ * (`advanced.ipAddress.ipAddressHeaders`). On Vercel both hold the visitor's address: Vercel sets
+ * `x-vercel-forwarded-for` and overwrites any client-sent `x-forwarded-for`. Better Auth uses the
+ * first header holding exactly one valid IP; a header with several comma-separated values is
+ * skipped (no `trustedProxies` are configured), because its leftmost entry is client-controlled
+ * (@better-auth/core dist/utils/ip.mjs:174-219). With none usable, production falls back to one
+ * shared bucket per path (better-auth dist/api/rate-limiter/index.mjs:236-248).
+ */
+export const CLIENT_IP_HEADERS = ["x-vercel-forwarded-for", "x-forwarded-for"] as const;
+
+/**
+ * The client IP the same way Better Auth picks it: the first of `CLIENT_IP_HEADERS` holding a
+ * single value. Used to forward the visitor's address to the demo sign-up (`createDemoAccount`);
+ * Better Auth still validates it as an IP.
+ */
+export function clientIpFromHeaders(headers: Headers): string | null {
+  for (const name of CLIENT_IP_HEADERS) {
+    const values = (headers.get(name) ?? "").split(",").map((value) => value.trim()).filter(Boolean);
+    if (values.length === 1) return values[0];
+  }
+  return null;
+}
+
 /** Better Auth `user.create.before`: refuses a demo-domain user outside `withDemoSignUp` for that address. */
 async function refuseReservedDomain(user: { email?: string | null }): Promise<void> {
   const email = (user.email ?? "").trim().toLowerCase();
@@ -50,8 +74,9 @@ export interface AuthConfig {
   /** How verification emails are sent; omitted or null when email delivery is unavailable. */
   emailDelivery?: VerificationDelivery;
   /**
-   * Better Auth rate limiting; omitted = its default (on in production only, 100 requests per 10 s,
-   * 3 per 10 s on /sign-in and /sign-up). Tests turn it on to prove the demo goes through it.
+   * Turns Better Auth rate limiting on or off; omitted = its default, on in production only
+   * (`enabled ?? isProduction`, better-auth dist/context/create-context.mjs:170-175): 100 requests per
+   * 10 s, 3 per 10 s on /sign-in and /sign-up. Tests turn it on to prove it.
    */
   rateLimit?: { enabled: boolean };
 }
@@ -62,7 +87,17 @@ export function createAuth({ db, secret, baseURL, google, emailDelivery = null, 
     database: drizzleAdapter(db, { provider: "pg", schema }),
     secret,
     baseURL,
-    ...(rateLimit ? { rateLimit } : {}),
+    rateLimit: {
+      ...(rateLimit ? { enabled: rateLimit.enabled } : {}),
+      // Counters in Postgres (`rate_limit` table, model key `rateLimit`), not in process memory:
+      // serverless instances share them (better-auth dist/api/rate-limiter/index.mjs:79-186, 196-234;
+      // option type @better-auth/core dist/types/init-options.d.mts:225).
+      storage: "database",
+    },
+    advanced: {
+      // Option type: @better-auth/core dist/types/init-options.d.mts:238-282.
+      ipAddress: { ipAddressHeaders: [...CLIENT_IP_HEADERS] },
+    },
     emailAndPassword: {
       enabled: true,
       minPasswordLength: 8,

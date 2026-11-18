@@ -3,7 +3,7 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { getDb } from "@/db";
-import { getAuth } from "@/lib/auth";
+import { clientIpFromHeaders, getAuth } from "@/lib/auth";
 import { getEnv } from "@/lib/env";
 import { createDemoAccount, demoErrorMessage } from "@/server/demo";
 
@@ -20,7 +20,8 @@ export async function startDemoAction(): Promise<DemoActionState> {
   const auth = getAuth();
   const result = await createDemoAccount(auth, getDb(), {
     baseURL: getEnv().BETTER_AUTH_URL,
-    clientIp: requestHeaders.get("x-forwarded-for"),
+    // Same trusted headers and order as Better Auth (x-vercel-forwarded-for, then x-forwarded-for).
+    clientIp: clientIpFromHeaders(requestHeaders),
   });
   if (!result.ok) return { error: demoErrorMessage(result.reason) };
   try {

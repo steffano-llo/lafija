@@ -2,12 +2,10 @@
 
 Job application tracker: register applications, move them through configurable stages on a kanban board, log interviews and contacts, get follow-up reminders by email, and see statistics about your search.
 
-> Work in progress: deployment instructions are being added.
-
 ## Stack
 
 Next.js (App Router, Cache Components) + TypeScript · PostgreSQL on Neon · Drizzle ORM · Zod · Better Auth · Tailwind CSS + shadcn/ui · dnd-kit · fractional-indexing · Recharts · Resend · Upstash QStash · Vitest · Playwright.
-Planned: deploy on Vercel.
+Hosting: Vercel (app) + Neon (database) + Upstash QStash (schedules), all on free tiers. See [Deployment](#deployment).
 
 ## Requirements
 
@@ -68,7 +66,7 @@ The home page and the sign-in page have a **Try the demo** button (S6). One clic
 
 - **Sample data** (`src/server/demo-seed.ts`, one transaction, fixed content, dates relative to the moment of creation): the default stages plus **Wishlist** (first, category `wishlist`) and **Withdrawn** (last, category `withdrawn`); 20 applications over the last ~10 weeks with backdated stage history (2 in Wishlist, 6 Applied, 2 Screening, 2 Interview, 1 Offer, 5 Rejected, 1 Accepted, 1 Withdrawn), sources from the presets, salaries with currency, 12 interviews (past ones with an outcome, two upcoming pending), 5 contacts linked to their applications, an open follow-up for every application in an active stage (6 already due) and 3 manual reminders (one due, one upcoming, one done).
 - **No email, ever** (S23): the verification sender returns before sending for a demo address (sign-up and the resend button, which answers "Demo accounts do not get email."), the reminder digest SQL excludes users with a `demo_account` row and any address with the demo domain (even with `EMAIL_ALLOWED_RECIPIENTS=*` and a verified address), the verification banner is hidden and **Settings → Email** says "Email reminders are unavailable for demo accounts." `.invalid` is a reserved top-level domain (RFC 2606), so the address is undeliverable anyway.
-- **Abuse limits**: (1) at most **200 live demo accounts** at a time (`DEMO_ACCOUNT_LIMIT` in `src/lib/validation/demo.ts`); above it the button answers "Too many people are trying the demo right now. Please try again later, or create a free account." and nothing is written. The cap is checked before the sign-up and again, under a transaction-scoped advisory lock, when the demo row is inserted (a sign-up that loses that race is deleted again). (2) **Better Auth rate limiting**: the demo sign-up goes through Better Auth's HTTP handler (`POST /api/auth/sign-up/email`) with the visitor's `x-forwarded-for`, so its built-in rule for sign-up (3 requests per 10 seconds per IP) applies ("Too many demo requests from your network. Please wait a few seconds and try again."). Better Auth enables rate limiting in production only, with in-memory storage per server instance (shared storage for serverless is T11).
+- **Abuse limits**: (1) at most **200 live demo accounts** at a time (`DEMO_ACCOUNT_LIMIT` in `src/lib/validation/demo.ts`); above it the button answers "Too many people are trying the demo right now. Please try again later, or create a free account." and nothing is written. The cap is checked before the sign-up and again, under a transaction-scoped advisory lock, when the demo row is inserted (a sign-up that loses that race is deleted again). (2) **Better Auth rate limiting**: the demo sign-up goes through Better Auth's HTTP handler (`POST /api/auth/sign-up/email`) with the visitor's IP (read from the same trusted headers as Better Auth, see [Rate limiting](#rate-limiting)), so its built-in rule for sign-up (3 requests per 10 seconds per IP) applies ("Too many demo requests from your network. Please wait a few seconds and try again."). Better Auth enables rate limiting in production only; the counters live in the `rate_limit` table, so every serverless instance shares them.
 - **Safety of the cleanup** (S23): `demo_account` (`user_id`, `email`, `created_at`, `expires_at`) has a foreign key on (`user_id`, `email`) → `user`(`id`, `email`) with `ON DELETE CASCADE ON UPDATE CASCADE`, and checks that `email LIKE '%@demo.lafija.invalid'` (lower case) and that `expires_at = created_at + 24 hours`. So the database refuses a demo row for any real account, refuses changing a demo user's address to a real one (the cascaded address fails the check) and refuses extending a demo. **The demo domain is reserved** (T10.1): a Better Auth `databaseHooks.user.create.before` hook (`src/lib/auth.ts`) refuses to create any user whose address ends in `@demo.lafija.invalid` (any case), on email/password sign-up (HTTP 400, the form shows "This email domain is reserved.") and on Google sign-in (back to `/sign-in?error=EMAIL_DOMAIN_RESERVED` with the same message); nothing is written. Only `createDemoAccount` gets through: it runs its sign-up inside `withDemoSignUp(email)`, an in-process `AsyncLocalStorage` marker for that exact address that no header, cookie or body field can set. So every demo-domain user is a demo. The cleanup deletes, in **one statement**, (1) users that have a `demo_account` row with `expires_at < now` and (2) orphans: users with **no** demo row, created more than 24 hours ago, whose address has exactly the generated form `demo-` + 24 lower-case hex characters (a crash between the demo sign-up and its demo row) — so an account that signed up publicly with the demo domain before it was reserved is never treated as an orphan; in both cases the user's own address must have the demo domain (lower case, as Better Auth stores it). At most 500 per run, oldest due time first; foreign keys cascade to all of their data. An account outside the demo domain can never match. `src/server/demo-safety.test.ts` proves it: every such user's rows in every table are byte-identical before and after, even with a cleanup time ten years ahead.
 - **Cleanup schedule**: QStash (Upstash console → QStash → *Schedules*): destination `https://<deployed-url>/api/cron/cleanup`, method **POST**, cron `0 * * * *` (**hourly**), empty body. The URL must be exactly `BETTER_AUTH_URL` + `/api/cron/cleanup`. It needs only `QSTASH_CURRENT_SIGNING_KEY` and `QSTASH_NEXT_SIGNING_KEY` (not the email variables): without them it answers **503**; a missing or invalid signature is **401** before the database is touched; only POST is exported (**405** otherwise). It answers counts only, e.g. `{"deleted":3}`. Locally, run `npm run demo:cleanup -- --env-file <your local env file>`.
 - Migration `0011_demo_accounts` adds `demo_account` and a unique (`id`, `email`) on `user` (no data changes). Apply it with `npm run db:migrate`.
@@ -76,8 +74,8 @@ The home page and the sign-in page have a **Try the demo** button (S6). One clic
 ### Google sign-in
 
 1. In [Google Cloud Console](https://console.cloud.google.com/apis/credentials), create an **OAuth client ID** of type **Web application**.
-2. Authorized JavaScript origin: `http://localhost:3000` (add the production URL when deploying).
-3. Authorized redirect URI: `http://localhost:3000/api/auth/callback/google` (and `https://<your-domain>/api/auth/callback/google` in production).
+2. Authorized JavaScript origin: `http://localhost:3000` (add the production URL when deploying, see [Deployment](#3-google-cloud-production-sign-in)).
+3. Authorized redirect URI: `http://localhost:3000/api/auth/callback/google` (and `https://<your-project>.vercel.app/api/auth/callback/google` in production).
 4. Copy the client ID and secret into `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
 
 ## Authentication model
@@ -88,9 +86,16 @@ The home page and the sign-in page have a **Try the demo** button (S6). One clic
 - Google sign-in never attaches to an existing account with the same email (Better Auth `account.accountLinking.disableImplicitLinking`). Better Auth redirects to `/sign-in?error=account_not_linked` and the page asks the user to sign in with email and password. Other OAuth errors land on `/sign-in` with a generic message (`onAPIError.errorURL`).
 - Google access and refresh tokens are encrypted with `BETTER_AUTH_SECRET` before they are stored (`account.encryptOAuthTokens`). The Google id token is not stored, because Better Auth would keep it in plaintext and the app does not use it. Changing `BETTER_AUTH_SECRET` makes stored Google tokens unreadable; users only need to sign in with Google again.
 
+### Rate limiting
+
+- Better Auth rate limiting is on in production only (its default): 100 requests per 10 seconds per client IP and path, and 3 per 10 seconds on sign-in and sign-up. It applies to requests to `/api/auth/*` (and to the demo sign-up, which goes through the same handler); server-side `auth.api` calls are not limited.
+- **Storage**: `rateLimit.storage: "database"` keeps the counters in the `rate_limit` table (`id`, `key` unique = `<client ip>|<path>`, `count`, `last_request` in epoch milliseconds), added by migration `0012_rate_limit_storage`. On Vercel each request may run on a different serverless instance, so in-memory counters would let a client reset its limit by landing on another instance; the table is shared by all of them. Better Auth deletes rows older than the longest window as it goes.
+- **Client IP**: `advanced.ipAddress.ipAddressHeaders` is `x-vercel-forwarded-for`, then `x-forwarded-for` (`CLIENT_IP_HEADERS` in `src/lib/auth.ts`). Vercel sets both to the visitor's address and overwrites a client-sent `x-forwarded-for`. Better Auth uses the first header that holds **exactly one** valid IP: a header with several comma-separated addresses is skipped, because its first entry could be written by the client (no `trustedProxies` are configured). Other headers (`x-real-ip`, `cf-connecting-ip`, ...) are ignored. If no header gives an address, production requests share one bucket per path (Better Auth logs a warning once). IPv6 addresses are grouped by /64.
+- Migration `0012_rate_limit_storage` only creates the empty table. Apply it with `npm run db:migrate` before deploying this version: with the table missing, every rate-limited request in production fails.
+
 ## Data model
 
-Better Auth owns `user`, `session`, `account` and `verification`. App tables (all deleted with their user):
+Better Auth owns `user`, `session`, `account`, `verification` and `rate_limit` ([Rate limiting](#rate-limiting)). App tables (all deleted with their user):
 
 | Table | Columns | Rules |
 | --- | --- | --- |
@@ -194,3 +199,94 @@ Pages: `/dashboard/board` (main view), `/dashboard/applications` (active list, `
 | `npm run db:studio` | Browse the database with Drizzle Studio |
 | `npm run reminders:send` | Run the reminder email job once against `DATABASE_URL` with the real Resend key (add `-- --env-file <file>` to load variables from a file); prints the summary only |
 | `npm run demo:cleanup` | Delete expired demo accounts once against `DATABASE_URL` (add `-- --env-file <file>` to load variables from a file); prints the count only, e.g. `{"deleted":3}` |
+
+## Deployment
+
+A first deployment on free tiers: Neon (database), Vercel (app), Google Cloud (sign-in), Resend (email) and Upstash QStash (schedules). Placeholders: `https://<your-project>.vercel.app` is your production URL, `<...>` values come from each provider's console. Never commit real values; env files are git-ignored (`.env*`).
+
+Order: **create the database and migrate it, then deploy**, and after any later change that adds a migration, run `npm run db:migrate` against production **before** the deployment that needs it goes live.
+
+### 1. Neon: production database
+
+1. In the [Neon console](https://console.neon.tech), create a project (or reuse yours). Use its default branch (usually `production` or `main`) for production; keep development on a separate branch or project so tests and local data never touch production.
+2. **Connection strings** (project → *Connect*): with *Connection pooling* on you get the **pooled** string (host contains `-pooler`); with it off, the **direct** one. The app uses the pooled string (`DATABASE_URL` on Vercel). For migrations from your machine the direct string is the safer choice (Neon recommends direct connections for schema changes); the pooled one also works for these small migrations.
+3. **Migrate production from your machine**: create a local file, e.g. `.env.production.local` (ignored by git through `.env*`; never commit it), containing only `DATABASE_URL=<production connection string>`. Then pass it explicitly:
+
+   ```bash
+   node --env-file=.env.production.local node_modules/drizzle-kit/bin.cjs migrate
+   ```
+
+   This is `npm run db:migrate` with the production variable loaded first. `drizzle.config.ts` also reads `.env.local`, but dotenv never overrides a variable that is already set, so the production value wins. Every pending migration runs in one transaction; a failure leaves the database unchanged. Delete the file, or keep it outside the repository, when you are done.
+4. Optional check (Neon *SQL Editor*): `show default_transaction_isolation;` should be `read committed` (the concurrency notes above assume it).
+
+### 2. Vercel: the app
+
+1. Push the repository to GitHub. In [Vercel](https://vercel.com/new), **Add New → Project → Import** the GitHub repository. Vercel detects **Next.js**; keep the default build command (`npm run build`), output and install command. In *Settings → Build and Deployment → Node.js Version*, choose **24.x** (the version this project is developed with).
+2. Before the first deploy (or in *Settings → Environment Variables*, scope **Production**), add:
+
+   | Variable | Required | What it is / where to get it |
+   | --- | --- | --- |
+   | `DATABASE_URL` | yes | Neon **pooled** connection string of the production branch (step 1). |
+   | `BETTER_AUTH_SECRET` | yes | New random string of at least 32 characters, only for production: `openssl rand -base64 32`. Changing it later signs everyone out and makes stored Google tokens unreadable. |
+   | `BETTER_AUTH_URL` | yes | The production URL, `https://<your-project>.vercel.app`, **https and no trailing slash**. Auth callbacks, email links and the QStash URL check are built from it. Find it in the Vercel project's *Domains* (the stable production domain, not a per-deployment URL). |
+   | `GOOGLE_CLIENT_ID` | yes | Google OAuth client ID (step 3). |
+   | `GOOGLE_CLIENT_SECRET` | yes | Google OAuth client secret (step 3). |
+   | `RESEND_API_KEY` | no (email) | [Resend](https://resend.com) → *API Keys*, starts with `re_`. |
+   | `EMAIL_FROM` | no (email) | Sender, e.g. `laFija <onboarding@resend.dev>` without a domain, or an address on your verified domain. |
+   | `EMAIL_ALLOWED_RECIPIENTS` | no | Who may get email: your Resend account address while you have no domain; `*` only with a verified domain. Unset = nobody. See [Reminder emails](#reminder-emails-resend--qstash). |
+   | `QSTASH_CURRENT_SIGNING_KEY` | no (email, demo cleanup) | Upstash console → QStash → *Signing keys* → current. |
+   | `QSTASH_NEXT_SIGNING_KEY` | no (email, demo cleanup) | Same page → next. |
+
+   The five required variables must be valid or every page that needs them fails (`Invalid environment variables: <names>` in the logs). Without the email variables the app works, reminders stay in-app and `/api/cron/reminders` answers 503; without the QStash keys `/api/cron/cleanup` answers 503 and demo accounts are not deleted. `NODE_ENV` is set by Vercel; do not add it.
+3. **Deploy.** Vercel builds on every push to the production branch of the repository. Environment variables are read at build and run time: after adding or changing one, **redeploy** (*Deployments → ⋯ → Redeploy*) for it to take effect.
+4. Preview deployments get other URLs; sign-in there fails Better Auth's origin check because `BETTER_AUTH_URL` is the production URL. Use previews for visual checks only, or give them their own variables.
+
+### 3. Google Cloud: production sign-in
+
+In [Google Cloud Console → Credentials](https://console.cloud.google.com/apis/credentials), open the OAuth client (or create a production one, type **Web application**) and add:
+
+- Authorized JavaScript origin: `https://<your-project>.vercel.app`
+- Authorized redirect URI: `https://<your-project>.vercel.app/api/auth/callback/google`
+
+Copy its client ID and secret into the Vercel variables and redeploy. Changes in Google can take a few minutes. While the OAuth consent screen is in *Testing*, only the test users listed there can sign in with Google; publish it to let anyone in.
+
+### 4. Upstash QStash: schedules
+
+In the [Upstash console](https://console.upstash.com) → QStash → *Schedules* → *Create*, add two schedules, method **POST**, empty body:
+
+| Destination | Cron | What it does |
+| --- | --- | --- |
+| `https://<your-project>.vercel.app/api/cron/reminders` | `*/15 * * * *` (every 15 minutes) | Emails due reminders (needs the email variables). |
+| `https://<your-project>.vercel.app/api/cron/cleanup` | `0 * * * *` (hourly) | Deletes expired demo accounts (needs only the two signing keys). |
+
+**URL rule**: each destination must be exactly `BETTER_AUTH_URL` + the path: same `https://` scheme and host, no trailing slash, no query string. The endpoint checks that the QStash signature was issued for that exact URL; any difference (http, `www.`, a deployment URL, a trailing `/`) is rejected with **401** and nothing runs.
+
+**Delivery logs**: QStash → *Logs* (or *Events*) lists every delivery with its HTTP status and response body: `200` with `{"claimed":...,"sent":...}` or `{"deleted":...}` is success, `401` means the URL or signing keys do not match, `503` means the variables are missing or invalid on Vercel. QStash retries failed deliveries. The Vercel project's *Logs* show the same requests from the app side. Each schedule also has a manual trigger to test it at once.
+
+Before enabling the cleanup schedule on a database that existed before demo accounts, run this in the Neon SQL Editor. It lists the demo-domain users without a demo row that the cleanup would delete as orphans once they are 24 hours old (only addresses of the generated form `demo-` + 24 hex characters); on a new production database it returns no rows:
+
+```sql
+select id, email, created_at
+from "user" u
+where u.email like '%@demo.lafija.invalid'
+  and u.email ~ '^demo-[0-9a-f]{24}@demo\.lafija\.invalid$'
+  and not exists (select 1 from demo_account d where d.user_id = u.id);
+```
+
+### 5. Post-deploy smoke checklist
+
+On `https://<your-project>.vercel.app`, in a private window:
+
+- [ ] **Sign up** with email and password using an address allowed by `EMAIL_ALLOWED_RECIPIENTS`: the verification email arrives (Resend → *Emails* shows it), the link opens `/verify-email` and the banner disappears.
+- [ ] **Google sign-in** works and lands on the board (no `redirect_uri_mismatch`).
+- [ ] **Try the demo** from the home page opens a seeded board with the demo banner.
+- [ ] **Board drag**: move a card to another column; it stays there after a reload and the application page shows the transition.
+- [ ] **Reminder email**: on a verified, allowed account, add a manual reminder due in the past or in a few minutes; within 15 minutes the digest arrives and QStash *Logs* shows `200` with `"sent":1`.
+- [ ] **Statistics**: `/dashboard/stats` shows the charts for the demo or your account.
+- [ ] QStash *Logs* shows `200` for `/api/cron/cleanup` (e.g. `{"deleted":0}`).
+
+## Screenshots
+
+<!-- Owner: add screenshots after the first deployment (board, application detail, reminders, statistics) and the live URL. -->
+
+Coming after the first deployment.

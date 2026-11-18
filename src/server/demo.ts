@@ -73,10 +73,12 @@ async function discardDemoUser(db: Db, userId: string): Promise<void> {
  * - the global cap: no more than `limit` (200) live demo accounts; checked before anything is
  *   written, and again under a transaction-scoped advisory lock when the demo row is inserted;
  * - Better Auth rate limiting: the sign-up goes through Better Auth's HTTP handler
- *   (`auth.handler`, POST /api/auth/sign-up/email) with the visitor's `x-forwarded-for`, so the
- *   built-in per-IP rule for /sign-up (3 requests per 10 s, better-auth
- *   dist/api/rate-limiter/index.mjs `getDefaultSpecialRules`) applies; direct `auth.api` calls skip
- *   it (dist/api/index.mjs:175 only runs it in the router). Rate limiting is on in production only.
+ *   (`auth.handler`, POST /api/auth/sign-up/email) with the visitor's IP (`clientIp`, from
+ *   `clientIpFromHeaders`) as `x-forwarded-for`, so the built-in per-IP rule for /sign-up
+ *   (3 requests per 10 s, better-auth dist/api/rate-limiter/index.mjs `getDefaultSpecialRules`)
+ *   applies; direct `auth.api` calls skip it (dist/api/index.mjs:175 only runs it in the router).
+ *   Rate limiting is on in production only; its counters live in the `rate_limit` table, shared by
+ *   every serverless instance.
  * No email is ever sent: the verification sender skips demo addresses (`src/lib/email/verification.ts`).
  * Public sign-up refuses the demo domain; this sign-up runs inside `withDemoSignUp(email)`, the
  * in-process marker that lets Better Auth's `user.create.before` hook accept this one address.

@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  bigint,
   boolean,
   check,
   date,
@@ -89,6 +90,23 @@ export const verification = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [index("verification_identifier_idx").on(table.identifier)],
+);
+
+/**
+ * Better Auth rate-limit counters (`rateLimit.storage: "database"`, model key `rateLimit`; fields
+ * from @better-auth/core dist/db/get-tables.mjs:33-56). Kept in Postgres so every serverless
+ * instance shares one count per `<client ip>|<path>` key. `last_request` is epoch milliseconds.
+ */
+export const rateLimit = pgTable(
+  "rate_limit",
+  {
+    id: text("id").primaryKey(),
+    key: text("key").notNull().unique(),
+    count: integer("count").notNull(),
+    lastRequest: bigint("last_request", { mode: "number" }).notNull(),
+  },
+  // Better Auth prunes rows whose last request is older than the longest window.
+  (table) => [index("rate_limit_last_request_idx").on(table.lastRequest)],
 );
 
 // laFija domain tables. Every row belongs to one user and is deleted with that user.
