@@ -155,3 +155,12 @@ describe("Try the demo stays limited across instances", () => {
     expect((await createDemoAccount(instance(db), db, { baseURL: BASE_URL, clientIp: "203.0.113.81" })).ok).toBe(true);
   });
 });
+
+describe("clientIpFromHeaders ignores values that are not an IP address", () => {
+  it("falls back to the next trusted header", async () => {
+    const { clientIpFromHeaders } = await import("@/lib/auth");
+    expect(clientIpFromHeaders(new Headers({ "x-vercel-forwarded-for": "unknown", "x-forwarded-for": "203.0.113.9" }))).toBe("203.0.113.9");
+    expect(clientIpFromHeaders(new Headers({ "x-vercel-forwarded-for": "2001:db8::1" }))).toBe("2001:db8::1");
+    expect(clientIpFromHeaders(new Headers({ "x-forwarded-for": "not-an-ip" }))).toBeNull();
+  });
+});

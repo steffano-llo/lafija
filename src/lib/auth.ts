@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { betterAuth } from "better-auth";
 import { APIError } from "better-auth/api";
@@ -47,13 +48,13 @@ export const CLIENT_IP_HEADERS = ["x-vercel-forwarded-for", "x-forwarded-for"] a
 
 /**
  * The client IP the same way Better Auth picks it: the first of `CLIENT_IP_HEADERS` holding a
- * single value. Used to forward the visitor's address to the demo sign-up (`createDemoAccount`);
- * Better Auth still validates it as an IP.
+ * single value that is an IP address (anything else falls through to the next header, as Better
+ * Auth does). Used to forward the visitor's address to the demo sign-up (`createDemoAccount`).
  */
 export function clientIpFromHeaders(headers: Headers): string | null {
   for (const name of CLIENT_IP_HEADERS) {
     const values = (headers.get(name) ?? "").split(",").map((value) => value.trim()).filter(Boolean);
-    if (values.length === 1) return values[0];
+    if (values.length === 1 && isIP(values[0]) !== 0) return values[0];
   }
   return null;
 }
