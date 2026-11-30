@@ -2,6 +2,10 @@
 
 Job application tracker: register applications, move them through configurable stages on a kanban board, log interviews and contacts, get follow-up reminders by email, and see statistics about your search.
 
+**Live app: [lafija-app.vercel.app](https://lafija-app.vercel.app)** — press **Try the demo** to explore a temporary account with sample data (deleted after 24 hours), no sign-up needed.
+
+![Kanban board](docs/screenshots/board.png)
+
 ## Stack
 
 Next.js (App Router, Cache Components) + TypeScript · PostgreSQL on Neon · Drizzle ORM · Zod · Better Auth · Tailwind CSS + shadcn/ui · dnd-kit · fractional-indexing · Recharts · Resend · Upstash QStash · Vitest · Playwright.
@@ -287,6 +291,20 @@ On `https://<your-project>.vercel.app`, in a private window:
 
 ## Screenshots
 
-<!-- Owner: add screenshots after the first deployment (board, application detail, reminders, statistics) and the live URL. -->
+All screenshots come from a demo account.
 
-Coming after the first deployment.
+**Board**: applications by stage, with drag and drop and keyboard support.
+
+![Kanban board](docs/screenshots/board.png)
+
+**Application detail**: stage, salary with currency, notes, reminders, interviews, contacts and stage history.
+
+![Application detail](docs/screenshots/application.png)
+
+**Reminders**: automatic follow-ups at 9:00 a.m. in your time zone, with Done, Snooze and more actions.
+
+![Reminders](docs/screenshots/reminders.png)
+
+**Statistics**: response rate over applied applications and applications per stage, computed from the stage history.
+
+![Statistics](docs/screenshots/stats.png)
